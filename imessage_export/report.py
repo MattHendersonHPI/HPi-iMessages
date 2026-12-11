@@ -205,25 +205,25 @@ def _bubble(message, styles, preview_dir: Path, notes, unicode_font: bool):
         background = _OUTGOING
     else:
         background = _INCOMING
-    rows = [[Paragraph(_xml(message.sender), styles["sender"])]]
+    flowables = []
+    flowables.extend(_paragraphs(message.sender, styles["sender"]))
     meta = f"#{message.index}  ·  {format_eastern(message.when) or 'no timestamp'}"
     if message.service:
         meta += f"  ·  {message.service}"
     if message.delivery_status:
         meta += f"  ·  {message.delivery_status}"
-    rows.append([Paragraph(_xml(meta), styles["meta"])])
+    flowables.extend(_paragraphs(meta, styles["meta"]))
     if message.read_status:
-        rows.append([Paragraph(_xml(message.read_status), styles["meta"])])
+        flowables.extend(_paragraphs(message.read_status, styles["meta"]))
     if message.subject:
-        rows.append([Paragraph(_xml(f"Subject: {message.subject}"), styles["body"])])
+        flowables.extend(_paragraphs(f"Subject: {message.subject}", styles["body"]))
     if message.reply_to_guid:
-        rows.append([Paragraph(_xml(f"Reply to {message.reply_to_guid}"), styles["note"])])
+        flowables.extend(_paragraphs(f"Reply to {message.reply_to_guid}", styles["note"]))
     body = message.text if unicode_font else _win_ansi(message.text)
     if body:
-        for chunk in _chunks(body):
-            rows.append([Paragraph(_xml(chunk), styles["body"])])
+        flowables.extend(_paragraphs(body, styles["body"]))
     elif not message.attachments:
-        rows.append([Paragraph("[No text in this message]", styles["note"])])
+        flowables.append(Paragraph("[No text in this message]", styles["note"]))
     if message.edited:
         edited = "Edited"
         if message.edited_at is not None:
@@ -231,53 +231,85 @@ def _bubble(message, styles, preview_dir: Path, notes, unicode_font: bool):
         if message.earlier_text:
             earlier = message.earlier_text if unicode_font else _win_ansi(message.earlier_text)
             edited += ". Earlier text: " + earlier
-        rows.append([Paragraph(_xml(edited), styles["note"])])
+        flowables.extend(_paragraphs(edited, styles["note"]))
     for attachment in message.attachments:
-        rows.extend(_attachment_rows(attachment, styles, preview_dir, notes))
+        flowables.extend(_attachment_flowables(attachment, styles, preview_dir, notes))
     for note in message.parse_notes:
-        rows.append([Paragraph(_xml(note), styles["note"])])
-    bubble = Table(rows, colWidths=[4.7 * inch])
-    bubble.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, -1), background),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-        ("TOPPADDING", (0, 0), (-1, -1), 2),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, 0), 6),
-        ("BOTTOMPADDING", (0, -1), (-1, -1), 6),
-    ]))
-    if message.is_from_me and message.kind == "message":
-        outer = Table([["", bubble]], colWidths=[1.4 * inch, 4.7 * inch])
+        flowables.extend(_paragraphs(note, styles["note"]))
+    # One row per line. A single row taller than the frame cannot be split,
+    # and reportlab then stops the export with LayoutError.
+    on_right = message.is_from_me and message.kind == "message"
+    table = _aligned_table(flowables, background, on_right)
+    if _stays_together(message):
+        return KeepTogether(table)
+    return table
+
+
+def _aligned_table(flowables, background, on_right: bool):
+    """Bubble on the right for outgoing messages, on the left otherwise.
+
+    Each flowable is its own row so a long message continues on the next page.
+    """
+    if on_right:
+        data = [["", item] for item in flowables]
+        widths = [1.4 * inch, 4.7 * inch]
+        column = 1
     else:
-        outer = Table([[bubble, ""]], colWidths=[4.7 * inch, 1.4 * inch])
-    outer.setStyle(TableStyle([
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        data = [[item, ""] for item in flowables]
+        widths = [4.7 * inch, 1.4 * inch]
+        column = 0
+    gutter = 1 - column
+    table = Table(data, colWidths=widths, splitByRow=1)
+    table.setStyle(TableStyle([
+        ("BACKGROUND", (column, 0), (column, -1), background),
+        ("LEFTPADDING", (column, 0), (column, -1), 8),
+        ("RIGHTPADDING", (column, 0), (column, -1), 8),
+        ("TOPPADDING", (column, 0), (column, -1), 2),
+        ("BOTTOMPADDING", (column, 0), (column, -1), 2),
+        ("LEFTPADDING", (gutter, 0), (gutter, -1), 0),
+        ("RIGHTPADDING", (gutter, 0), (gutter, -1), 0),
+        ("TOPPADDING", (gutter, 0), (gutter, -1), 0),
+        ("BOTTOMPADDING", (gutter, 0), (gutter, -1), 0),
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (column, 0), (column, 0), 6),
+        ("BOTTOMPADDING", (column, -1), (column, -1), 6),
     ]))
-    if len(message.text) < 800 and not _has_embeddable(message):
-        return KeepTogether(outer)
-    return outer
+    return table
 
 
-def _attachment_rows(attachment, styles, preview_dir: Path, notes) -> list[list]:
+def _stays_together(message) -> bool:
+    """Short bubbles stay on one page. A long one must be allowed to split."""
+    if _has_embeddable(message):
+        return False
+    blob = "\n".join([message.text, message.earlier_text, message.subject, *message.parse_notes])
+    if len(blob) >= 700:
+        return False
+    if blob.count("\n") > 20:
+        return False
+    return True
+
+
+def _paragraphs(text: str, style) -> list:
+    return [Paragraph(_xml(piece), style) for piece in _chunks(text)]
+
+
+def _attachment_flowables(attachment, styles, preview_dir: Path, notes) -> list:
     label = attachment.transfer_name or Path(attachment.relative_path).name or "attachment"
     if not attachment.saved_as:
         detail = f" {attachment.note}" if attachment.note else ""
-        return [[Paragraph(_xml(f"[Attachment missing: {label}.{detail}]"), styles["note"])]]
-    rows = []
+        return [Paragraph(_xml(f"[Attachment missing: {label}.{detail}]"), styles["note"])]
+    flowables = []
     if attachment.note.startswith("image") and attachment.local_path:
         already = sum(1 for _path in preview_dir.glob("preview_*.jpg"))
         preview = _preview(Path(attachment.local_path), preview_dir, len(notes) + already)
         if preview is not None:
-            rows.append([preview])
+            flowables.append(preview)
         else:
             notes.append(f"No PDF preview for {attachment.saved_as}. The original file was still copied.")
-            rows.append([Paragraph(_xml(f"[No preview for {label}. The original file was copied.]"), styles["note"])])
+            flowables.append(Paragraph(_xml(f"[No preview for {label}. The original file was copied.]"), styles["note"]))
     kind_line = attachment.note or "File copied."
-    rows.append([Paragraph(_xml(f"{kind_line} Original file: {attachment.saved_as}"), styles["note"])])
-    return rows
+    flowables.append(Paragraph(_xml(f"{kind_line} Original file: {attachment.saved_as}"), styles["note"]))
+    return flowables
 
 
 def _has_embeddable(message: MessageRecord) -> bool:
@@ -385,10 +417,36 @@ def _page(header: str):
     return draw
 
 
-def _chunks(text: str, size: int = 2500) -> list[str]:
-    if len(text) <= size:
-        return [text]
-    return [text[index : index + size] for index in range(0, len(text), size)]
+def _chunks(text: str, size: int = 1400, max_lines: int = 30) -> list[str]:
+    """Pieces short enough that one table row fits in a letter-page frame.
+
+    A wrapping paragraph of `size` characters stays under the frame height.
+    A run of short lines can be under `size` and still be taller than the
+    page, so `max_lines` caps that too.
+    """
+    if text == "":
+        return [""]
+    pieces = []
+    start = 0
+    length = len(text)
+    while start < length:
+        end = min(start + size, length)
+        breaks = 0
+        scan = start
+        while scan < end:
+            newline_at = text.find("\n", scan, end)
+            if newline_at < 0:
+                break
+            breaks += 1
+            if breaks >= max_lines:
+                end = newline_at + 1
+                break
+            scan = newline_at + 1
+        if end <= start:
+            end = min(start + 1, length)
+        pieces.append(text[start:end])
+        start = end
+    return pieces
 
 
 def _xml(text: str) -> str:

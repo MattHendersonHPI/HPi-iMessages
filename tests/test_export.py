@@ -20,8 +20,8 @@ from imessage_export.attributed import decode_attributed_body, message_text
 from imessage_export.backup import backups_from_choice, file_id_for, open_backup, read_backup_info, sha256_file
 from imessage_export.errors import ExportError
 from imessage_export.exporter import conversations_for, export_conversation
-from imessage_export.messages import MessageRecord, _build_record, _edit_history
-from imessage_export.report import _bubble, _register_fonts, _styles, build_pdf
+from imessage_export.messages import AttachmentRef, MessageRecord, _build_record, _edit_history
+from imessage_export.report import _bubble, _chunks, _register_fonts, _styles, build_pdf
 from imessage_export.timeutil import apple_to_utc, format_eastern, parse_date_range
 
 PASSWORD = "super-secret-backup-password"
@@ -803,6 +803,111 @@ class EditHistoryTests(unittest.TestCase):
         self.assertIn("Edited. Earlier text: old wording", extracted)
         self.assertNotIn("TrustKitPublicKeyPin", extracted)
         self.assertNotIn("AppleSMSSpamFilter", extracted)
+
+
+class LongMessagePdfTests(unittest.TestCase):
+    def test_chunks_cap_lines_as_well_as_characters(self):
+        short_lines = "\n".join(f"line-{index:03d}" for index in range(80))
+        pieces = _chunks(short_lines)
+        self.assertGreater(len(pieces), 1)
+        for piece in pieces:
+            self.assertLessEqual(piece.count("\n"), 30)
+            self.assertLessEqual(len(piece), 1400)
+        self.assertEqual("".join(pieces), short_lines)
+
+        long_line = "M" * 5000
+        pieces = _chunks(long_line)
+        self.assertEqual("".join(pieces), long_line)
+        self.assertTrue(all(len(piece) <= 1400 for piece in pieces))
+
+    def test_long_messages_continue_onto_the_next_page(self):
+        paragraph = "LONG-START " + ("word " * 2500) + "LONG-END"
+        lines = "\n".join(f"row-{index:03d}" for index in range(90))
+        earlier = "EARLIER-START " + ("prior " * 2000) + "EARLIER-END"
+        messages = [
+            _pdf_message(text=paragraph, is_from_me=False),
+            _pdf_message(guid="out", text=lines, is_from_me=True, sender="Me"),
+            _pdf_message(
+                guid="edit",
+                text="after the edit",
+                edited=True,
+                earlier_text=earlier,
+                is_from_me=True,
+                sender="Me",
+            ),
+        ]
+        folder = Path(tempfile.mkdtemp(prefix="hpi_pdf_long_"))
+        try:
+            pdf_path = folder / "conversation.pdf"
+            build_pdf(pdf_path, messages, ["HPi test"], "header")
+            data = pdf_path.read_bytes()
+        finally:
+            shutil.rmtree(folder)
+        self.assertGreaterEqual(_pdf_page_count(data), 2)
+        extracted = _pdf_text(data)
+        self.assertIn("LONG-START", extracted)
+        self.assertIn("LONG-END", extracted)
+        self.assertIn("row-000", extracted)
+        self.assertIn("row-089", extracted)
+        self.assertEqual(extracted.count("Earlier text"), 1)
+        self.assertIn("EARLIER-START", extracted)
+        self.assertIn("EARLIER-END", extracted)
+
+    def test_photo_and_long_text_are_not_one_unsplittable_block(self):
+        folder = Path(tempfile.mkdtemp(prefix="hpi_pdf_photo_"))
+        try:
+            photo = folder / "tall.jpg"
+            Image.new("RGB", (2000, 3000), (30, 50, 90)).save(photo, format="JPEG")
+            attachment = AttachmentRef(
+                filename_on_device="photo.jpg",
+                relative_path="photo.jpg",
+                transfer_name="photo.jpg",
+                mime_type="image/jpeg",
+                total_bytes=photo.stat().st_size,
+                uti="public.jpeg",
+                saved_as="photo.jpg",
+                local_path=str(photo),
+                note="image/jpeg",
+            )
+            incoming = _pdf_message(
+                sender="Joceline",
+                text="JOCELINE-START\n" + ("a line of the message\n" * 40) + "JOCELINE-END",
+                attachments=[attachment],
+            )
+            outgoing = _pdf_message(
+                guid="me-long",
+                sender="Me",
+                is_from_me=True,
+                text="ME-START " + ("word " * 4000) + "ME-END",
+            )
+            font, bold, _unicode = _register_fonts()
+            styles = _styles(font, bold)
+            for message in (incoming, outgoing):
+                bubble = _bubble(message, styles, folder, [], True)
+                table = bubble._content[0] if hasattr(bubble, "_content") else bubble
+                self.assertGreater(len(table._cellvalues), 1)
+                self.assertEqual(len(table._cellvalues[0]), 2)
+                for row in table._cellvalues:
+                    for cell in row:
+                        self.assertNotEqual(type(cell).__name__, "Table")
+            pdf_path = folder / "conversation.pdf"
+            build_pdf(pdf_path, [incoming, outgoing], ["HPi test"], "header")
+            data = pdf_path.read_bytes()
+        finally:
+            shutil.rmtree(folder)
+        self.assertGreaterEqual(_pdf_page_count(data), 2)
+        self.assertTrue(b"/Subtype /Image" in data or b"DCTDecode" in data)
+        extracted = _pdf_text(data)
+        self.assertIn("JOCELINE-START", extracted)
+        self.assertIn("JOCELINE-END", extracted)
+        self.assertIn("ME-START", extracted)
+        self.assertIn("ME-END", extracted)
+
+
+def _pdf_page_count(data: bytes) -> int:
+    import re
+
+    return len(re.findall(rb"/Type /Page[^s]", data))
 
 
 def _pdf_message(**overrides) -> MessageRecord:
