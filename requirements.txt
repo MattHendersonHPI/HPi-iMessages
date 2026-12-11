@@ -1,0 +1,6 @@
+reportlab>=4.0
+pillow>=10.0
+pillow-heif>=0.16
+tzdata>=2024.1
+iphone-backup-decrypt>=0.11.2
+pycryptodome>=3.20
