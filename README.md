@@ -4,7 +4,7 @@ A Windows program that reads one conversation from an iPhone backup already save
 
 The program does not upload the messages. It does not open iCloud. It does not change the backup.
 
-Use it only on a backup you are allowed to read.
+Use it only on a backup you are allowed to read. The [license](LICENSE) lets people run and share the program. It does not give anyone permission to open a backup, a phone, or a conversation they are not allowed to read.
 
 ![The HPi iMessage Exporter window](<HPi iMessage Screenshot.png>)
 
@@ -114,6 +114,24 @@ Reactions, system rows, and unsent messages are included. A missing photo is not
 - HEIC photo previews need the `pillow-heif` package, which is installed with the other libraries. If a preview cannot be built, the original file is still copied and the log says so.
 - A forgotten backup password cannot be recovered or bypassed.
 - If a run is stopped in the middle, a `.partial_...` folder may remain in the output directory, and a `hpi_imessage_*` or `hpi_pdf_*` folder may remain in `%TEMP%`. A finished export has `export_log.sha256` and is not named `.partial_`.
+
+## License and responsibility
+
+The program is released under the MIT License. The full text is in [LICENSE](LICENSE). Copyright 2026 Matt Henderson.
+
+You may download, use, and share the program. If you share it, keep the copyright notice and the license with it.
+
+The program is provided as is. There is no warranty that an export is complete, accurate, or fit for a court, a client, or any other purpose. The author is not liable for damage or claims that come from using it.
+
+A few things the license does not change:
+
+- You are responsible for having the legal right to read the backup and everything in it. The license is not permission to bypass a password, to open someone else's phone, or to read messages you are not allowed to read.
+- An export can omit messages that exist only in iCloud, attachments that were never on the phone, and text a font cannot draw. It is a review copy of one local backup, not a certified forensic image.
+- The name HPi, the HPi logo, and the way the program is branded are not licensed for someone else to offer this as their own service.
+- iMessage is Apple's name, used here to describe what the program reads. This program is not made by, or affiliated with, Apple.
+- The libraries installed with the program stay under their own licenses.
+
+This is not legal advice. If you will rely on an export in a case, or you run this for a client, have your own engagement terms and a lawyer review them.
 
 ## If you already use Git
 
